@@ -1,0 +1,85 @@
+---
+# Prepares the Proxmox host for creating the Podman workers from scratch: resource pool,
+# cloud-init vendor data (installs the QEMU guest agent) and the Ubuntu 22.04 cloud image.
+# Runs over SSH as root. Importing a disk from a file path is reserved to root@pam,
+# which an API token is not.
+
+- name: List resource pools
+  ansible.builtin.command: pvesh get /pools --output-format json
+  register: proxmox_host_pools
+  changed_when: false
+  when: proxmox_pool | length > 0
+
+- name: Create resource pool {{ proxmox_pool }}
+  ansible.builtin.command:
+    argv: [pveum, pool, add, "{{ proxmox_pool }}", --comment, "Podman wild cam workers (managed by Ansible)"]
+  changed_when: true
+  when:
+    - proxmox_pool | length > 0
+    - proxmox_pool not in (proxmox_host_pools.stdout | from_json | map(attribute='poolid') | list)
+
+# --- Cloud-init vendor data -----------------------------------------------------------
+
+- name: Read the configuration of storage {{ proxmox_snippets_storage }}
+  ansible.builtin.command: pvesh get /storage/{{ proxmox_snippets_storage }} --output-format json
+  register: proxmox_host_snippets_storage
+  changed_when: false
+
+- name: Check that the snippets storage is a directory storage
+  ansible.builtin.assert:
+    that: (proxmox_host_snippets_storage.stdout | from_json).path is defined
+    fail_msg: >-
+      Storage '{{ proxmox_snippets_storage }}' has no directory path; set proxmox_snippets_storage
+      to a directory storage such as 'local'.
+    quiet: true
+
+- name: Remember the snippets directory and the storage's content types
+  ansible.builtin.set_fact:
+    proxmox_host_snippets_dir: "{{ (proxmox_host_snippets_storage.stdout | from_json).path }}/snippets"
+    proxmox_host_snippets_content: "{{ (proxmox_host_snippets_storage.stdout | from_json).content.split(',') }}"
+
+- name: Allow snippets, keeping existing content types, on storage {{ proxmox_snippets_storage }}
+  ansible.builtin.command:
+    argv:
+      - pvesm
+      - set
+      - "{{ proxmox_snippets_storage }}"
+      - --content
+      - "{{ (proxmox_host_snippets_content + ['snippets']) | join(',') }}"
+  changed_when: true
+  when: "'snippets' not in proxmox_host_snippets_content"
+
+- name: Create the snippets directory
+  ansible.builtin.file:
+    path: "{{ proxmox_host_snippets_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Write the cloud-init vendor data for the workers
+  ansible.builtin.template:
+    src: vendor-data.yaml.j2
+    dest: "{{ proxmox_host_snippets_dir }}/{{ proxmox_vendor_snippet }}"
+    mode: "0644"
+
+# --- Ubuntu cloud image and SSH keys ---------------------------------------------------
+
+- name: Create the directory for the cloud image and the workers' SSH keys
+  ansible.builtin.file:
+    path: "{{ ubuntu_cloud_image_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Download the Ubuntu 22.04 cloud image (checksum verified)
+  ansible.builtin.get_url:
+    url: "{{ ubuntu_cloud_image_url }}"
+    dest: "{{ ubuntu_cloud_image_dir }}/{{ ubuntu_cloud_image_url | basename }}"
+    checksum: "{{ ubuntu_cloud_image_checksum }}"
+    mode: "0644"
+  register: proxmox_host_cloud_image
+
+- name: Write the SSH public keys that cloud-init installs on the workers
+  ansible.builtin.copy:
+    content: "{{ proxmox_host_authorized_keys }}"
+    dest: "{{ ubuntu_cloud_image_dir }}/podman-workers-authorized_keys"
+    mode: "0644"
+  register: proxmox_host_sshkeys

@@ -1,0 +1,8 @@
+---
+# Unprivileged account that owns and runs the containers (rootless Podman).
+podman_wildcam_user: wildcam
+
+# Set in inventory/group_vars/all/wildcam.yml:
+#   wildcam_apps          list of {name, image, host_port, base_path}
+#   wildcam_image_tag     image tag for both apps
+#   wildcam_database_url  postgresql://USER:PASSWORD@HOST:5432/DBNAME (from the vault)

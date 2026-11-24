@@ -1,0 +1,54 @@
+---
+# Everything on the Proxmox side runs over SSH as root on the host (see inventory/hosts.yml).
+proxmox_node: nuc
+
+# --- Where the new VMs live ---------------------------------------------------
+proxmox_vm_storage: local-lvm # system disk and cloud-init drive
+proxmox_bridge: vmbr0 # needs a DHCP server on this network
+# Resource pool for the workers, to keep them together in the UI. Set to "" to not use a pool.
+proxmox_pool: podman
+# Every VM created here carries this tag. The playbook refuses to modify a VM without it.
+proxmox_vm_tag: podman
+
+# --- Ubuntu 22.04 cloud image (the workers are created from it directly) ------
+ubuntu_cloud_image_url: https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.img
+ubuntu_cloud_image_checksum: sha256:https://cloud-images.ubuntu.com/jammy/current/SHA256SUMS
+ubuntu_cloud_image_dir: /var/lib/vz/cloud-images
+# Directory storage that holds the cloud-init vendor-data snippet.
+proxmox_snippets_storage: local
+proxmox_vendor_snippet: podman-worker-vendor.yaml
+
+# --- Worker VMs ----------------------------------------------------------------
+podman_worker_vms:
+  - name: podman-worker-1
+    vmid: 106
+  - name: podman-worker-2
+    vmid: 107
+  - name: podman-worker-3
+    vmid: 108
+worker_cpu_type: x86-64-v2-AES
+worker_cores: 2
+worker_memory: 3072 # MiB
+worker_disk_size: 128G
+# Interface names that count as the VM's LAN address in the guest agent report.
+worker_nic_pattern: "^(eth|ens|enp)"
+# The guest agent comes up after cloud-init's first-boot package upgrade, which can take a while.
+worker_ip_wait_retries: 90 # x 10 s
+
+# Login user that cloud-init creates on the workers (passwordless sudo).
+vm_admin_user: ansible
+# Public keys allowed to log in as vm_admin_user (exactly these; others are removed on every run).
+# The key lives in 1Password; ssh uses it through the 1Password SSH agent (IdentityAgent in ~/.ssh/config).
+vm_ssh_public_keys:
+  - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG4Po+wxzeOEIbA3hIrC1A5XLKwJpAdI2bREHjyZEjjg 1password-ed25519
+  # add teammates' public keys here, one string each
+# The workers' SSH host keys, read from Proxmox on every run (on the machine running Ansible).
+# Ansible connects to the workers with strict host-key checking against this file only.
+worker_known_hosts_file: ~/.ansible/podman_workers_known_hosts
+# The VPN in front of this network drops SSH to a host after a few new connections. So all SSH
+# traffic goes through ONE connection to the Proxmox host (kept open 30 min): Ansible's own
+# session there, and the hop to the workers on the LAN side. Needs key-based root login on the
+# Proxmox host (1Password key), since no password can be typed for the hop.
+proxmox_ssh_control_path: ~/.ssh/ansible-mux-proxmox
+# "" = connect to the workers directly instead.
+worker_ssh_proxy_jump: root@10.23.25.50

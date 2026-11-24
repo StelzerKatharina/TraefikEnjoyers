@@ -1,0 +1,37 @@
+---
+# Checks run before anything is changed on the Proxmox host. site.yml runs them before the
+# host preparation as well, so a VMID conflict leaves the host completely untouched.
+
+- name: Check the worker list
+  ansible.builtin.assert:
+    that:
+      - podman_worker_vms | length > 0
+      - podman_worker_vms | map(attribute='vmid') | unique | length == podman_worker_vms | length
+      - podman_worker_vms | map(attribute='name') | unique | length == podman_worker_vms | length
+    fail_msg: Worker names and VMIDs in podman_worker_vms must be unique.
+    quiet: true
+
+- name: List all VMs and containers in the cluster
+  ansible.builtin.command: pvesh get /cluster/resources --type vm --output-format json
+  register: proxmox_vms_cluster
+  changed_when: false
+
+# Check every VMID before creating anything, so a conflict on the last worker doesn't
+# leave the first ones half done.
+- name: Refuse VMIDs that belong to other VMs
+  ansible.builtin.assert:
+    that: >-
+      proxmox_vms_found == {} or (
+        proxmox_vms_found.name | default('') == item.name
+        and proxmox_vm_tag in (proxmox_vms_found.tags | default('')).split(';'))
+    fail_msg: >-
+      VMID {{ item.vmid }} is already used by '{{ proxmox_vms_found.name | default('?') }}'
+      (tags: '{{ proxmox_vms_found.tags | default('') }}'). Choose a free VMID for {{ item.name }}.
+    quiet: true
+  vars:
+    proxmox_vms_found: >-
+      {{ proxmox_vms_cluster.stdout | from_json
+         | selectattr('vmid', 'equalto', item.vmid | int) | first | default({}) }}
+  loop: "{{ podman_worker_vms }}"
+  loop_control:
+    label: "{{ item.name }} ({{ item.vmid }})"

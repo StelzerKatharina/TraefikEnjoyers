@@ -1,0 +1,32 @@
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+
+# One entrypoint per service -> services are distinguished by port.
+# Every port listed here must also be published in compose.yaml.
+entryPoints:
+  app:
+    address: ":8000"            # Docker workers (unchanged)
+  land-air:
+    address: ":8001"            # Podman workers: Land & Air Cam
+  sea:
+    address: ":8002"            # Podman workers: Sea Cam
+  traefik:
+    address: ":8080"            # dashboard, API, ping
+
+providers:
+  file:
+    directory: /etc/traefik/dynamic
+    watch: true
+
+api:
+  dashboard: true
+  insecure: true
+
+ping:
+  entryPoint: traefik           # GET http://<lb>:8080/ping -> OK
+
+log:
+  level: INFO
+
+accessLog: {}

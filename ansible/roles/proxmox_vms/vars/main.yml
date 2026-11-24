@@ -1,0 +1,15 @@
+---
+# Parsed VM configuration of the current worker (pvesh JSON).
+proxmox_vms_config: "{{ proxmox_vms_config_raw.stdout | from_json }}"
+
+# IPv4 addresses on the worker's LAN interface from "qm guest cmd ... network-get-interfaces".
+# Evaluated lazily, so the "until" loop sees the latest answer. While the agent isn't
+# running yet, qm exits non-zero and the list stays empty.
+proxmox_vms_ipv4: >-
+  {{ ((proxmox_vms_agent.stdout | from_json) if (proxmox_vms_agent.rc | default(1)) == 0 else [])
+     | selectattr('name', 'match', worker_nic_pattern)
+     | map(attribute='ip-addresses', default=[]) | flatten
+     | selectattr('ip-address-type', 'equalto', 'ipv4')
+     | map(attribute='ip-address')
+     | reject('match', '^(127\.|169\.254\.)')
+     | list }}

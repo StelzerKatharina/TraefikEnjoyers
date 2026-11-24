@@ -1,0 +1,22 @@
+---
+# Creates the Podman worker VMs from scratch on the Proxmox host (no template),
+# starts them and adds them to the in-memory group "podman_workers" with the DHCP
+# address their QEMU guest agent reports. Runs over SSH as root on the Proxmox host.
+
+- name: Check worker names and VMIDs against the cluster
+  ansible.builtin.import_tasks: check.yml
+
+- name: Create, configure and start each worker
+  ansible.builtin.include_tasks: vm.yml
+  loop: "{{ podman_worker_vms }}"
+  loop_control:
+    loop_var: worker
+    label: "{{ worker.name }} ({{ worker.vmid }})"
+
+- name: Write the workers' verified host keys for Ansible's SSH connections
+  ansible.builtin.copy:
+    content: "{{ proxmox_vms_known_hosts | join('\n') }}\n"
+    dest: "{{ worker_known_hosts_file | expanduser }}"
+    mode: "0600"
+  delegate_to: localhost
+  become: false

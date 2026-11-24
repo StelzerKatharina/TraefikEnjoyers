@@ -1,0 +1,95 @@
+---
+# Rootless Podman on Ubuntu 22.04: both wild cam containers run as the unprivileged
+# user {{ podman_wildcam_user }}, each started by its own systemd user unit. There is no
+# container daemon. systemd starts "podman run" directly, and the user's systemd
+# instance runs from boot because of lingering.
+#
+# Ubuntu 22.04 ships Podman 3.4, which predates Quadlet, so the units follow the
+# format of "podman generate systemd --new".
+
+- name: Check that the database URL is set
+  ansible.builtin.assert:
+    that: wildcam_database_url | default('') | length > 0
+    fail_msg: Set vault_wildcam_database_url in inventory/group_vars/all/vault.yml (see README).
+    quiet: true
+
+- name: Install Podman and the rootless prerequisites
+  ansible.builtin.apt:
+    name:
+      - podman
+      - uidmap # newuidmap/newgidmap for user namespaces
+      - slirp4netns # rootless networking
+      - fuse-overlayfs # rootless overlay storage
+      - dbus-user-session # systemd user bus, needed for the systemd cgroup manager
+      - acl # lets Ansible become the unprivileged user
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+# The Ubuntu package enables a socket-activated, Docker-compatible API running as root.
+# Nothing here uses it; the containers run rootless without any API service.
+- name: Disable the root Podman API socket
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: false
+    state: stopped
+  loop:
+    - podman.socket
+    - podman.service
+
+- name: Create the unprivileged container user {{ podman_wildcam_user }}
+  ansible.builtin.user:
+    name: "{{ podman_wildcam_user }}"
+    shell: /usr/sbin/nologin
+    create_home: true
+  register: podman_wildcam_account
+
+- name: Check the subordinate UID/GID ranges of {{ podman_wildcam_user }}
+  ansible.builtin.command: grep -c "^{{ podman_wildcam_user }}:" /etc/subuid /etc/subgid
+  register: podman_wildcam_subids
+  changed_when: false
+  failed_when: podman_wildcam_subids.rc != 0 or (podman_wildcam_subids.stdout_lines | map('regex_replace', '^.*:', '') | map('int') | min) < 1
+
+- name: Keep the systemd user instance running from boot for {{ podman_wildcam_user }}
+  ansible.builtin.command: loginctl enable-linger {{ podman_wildcam_user }}
+  args:
+    creates: /var/lib/systemd/linger/{{ podman_wildcam_user }}
+
+- name: Wait for the user's systemd instance
+  ansible.builtin.wait_for:
+    path: /run/user/{{ podman_wildcam_account.uid }}/bus
+    timeout: 60
+
+- name: Create the configuration directories
+  ansible.builtin.file:
+    path: "{{ podman_wildcam_account.home }}/{{ item.path }}"
+    state: directory
+    owner: "{{ podman_wildcam_user }}"
+    group: "{{ podman_wildcam_user }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: .config, mode: "0755" }
+    - { path: .config/systemd, mode: "0755" }
+    - { path: .config/systemd/user, mode: "0755" }
+    - { path: .config/wildcam, mode: "0700" }
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Deploy each app
+  ansible.builtin.include_tasks: app.yml
+  loop: "{{ wildcam_apps }}"
+  loop_control:
+    loop_var: app
+    label: "{{ app.name }}"
+
+- name: Check that each app answers on its published port
+  ansible.builtin.uri:
+    url: http://127.0.0.1:{{ app.host_port }}{{ app.base_path }}/
+  register: podman_wildcam_probe
+  until: podman_wildcam_probe.status == 200
+  retries: 45 # the app retries the database for up to a minute before giving up
+  delay: 2
+  loop: "{{ wildcam_apps }}"
+  loop_control:
+    loop_var: app
+    label: "{{ app.name }} :{{ app.host_port }}{{ app.base_path }}/"

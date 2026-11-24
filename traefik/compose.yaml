@@ -1,0 +1,27 @@
+services:
+  traefik:
+    image: traefik:v3.6
+    container_name: traefik
+    restart: unless-stopped
+    ports:
+      - "${BIND_IP:-0.0.0.0}:8000:8000"   # entrypoint "app"      -> Docker workers (load-balanced app)
+      - "${BIND_IP:-0.0.0.0}:8001:8001"   # entrypoint "land-air" -> Podman workers, Land & Air Cam
+      - "${BIND_IP:-0.0.0.0}:8002:8002"   # entrypoint "sea"      -> Podman workers, Sea Cam
+      - "${BIND_IP:-0.0.0.0}:8080:8080"   # entrypoint "traefik"  -> dashboard, API, /ping
+    volumes:
+      - ./traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./dynamic:/etc/traefik/dynamic:ro
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

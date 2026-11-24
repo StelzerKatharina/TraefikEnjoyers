@@ -1,0 +1,7 @@
+---
+# Content of the workers' authorized_keys: exactly the keys in vm_ssh_public_keys, one per line.
+# Used for cloud-init at creation and to keep existing workers in sync (proxmox_vms role).
+proxmox_host_authorized_keys: |
+  {% for key in vm_ssh_public_keys %}
+  {{ key | trim }}
+  {% endfor %}

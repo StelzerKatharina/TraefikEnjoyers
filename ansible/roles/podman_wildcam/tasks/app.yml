@@ -1,0 +1,57 @@
+---
+# One app. Expects "app" = {name, image, host_port, base_path}.
+
+- name: "Write the environment file of {{ app.name }}"
+  ansible.builtin.template:
+    src: app.env.j2
+    dest: "{{ podman_wildcam_account.home }}/.config/wildcam/{{ app.name }}.env"
+    owner: "{{ podman_wildcam_user }}"
+    group: "{{ podman_wildcam_user }}"
+    mode: "0600"
+  diff: false # contains the database password
+  register: podman_wildcam_env_file
+
+- name: "Write the systemd user unit of {{ app.name }}"
+  ansible.builtin.template:
+    src: wildcam-app.service.j2
+    dest: "{{ podman_wildcam_account.home }}/.config/systemd/user/wildcam-{{ app.name }}.service"
+    owner: "{{ podman_wildcam_user }}"
+    group: "{{ podman_wildcam_user }}"
+    mode: "0644"
+  register: podman_wildcam_unit_file
+
+- name: "Pull the image and run the service as the container user for {{ app.name }}"
+  become: true
+  become_user: "{{ podman_wildcam_user }}"
+  environment:
+    XDG_RUNTIME_DIR: /run/user/{{ podman_wildcam_account.uid }}
+  block:
+    - name: "Read the current image ID of {{ app.name }}"
+      ansible.builtin.command:
+        argv: [podman, image, inspect, "{{ app.image }}:{{ wildcam_image_tag }}"]
+        chdir: "{{ podman_wildcam_account.home }}"
+      register: podman_wildcam_image_before
+      changed_when: false
+      failed_when: false
+
+    - name: "Pull the image of {{ app.name }}"
+      ansible.builtin.command:
+        argv: [podman, pull, --quiet, "{{ app.image }}:{{ wildcam_image_tag }}"]
+        chdir: "{{ podman_wildcam_account.home }}"
+      register: podman_wildcam_image_pull
+      # Registry or DNS hiccups shouldn't fail the deployment.
+      until: podman_wildcam_image_pull.rc == 0
+      retries: 3
+      delay: 10
+      changed_when: >-
+        podman_wildcam_image_before.rc != 0 or
+        (podman_wildcam_image_before.stdout | from_json | first).Id != podman_wildcam_image_pull.stdout_lines | last
+
+    - name: "Enable and start, or restart after changes, {{ app.name }}"
+      ansible.builtin.systemd_service:
+        name: wildcam-{{ app.name }}.service
+        scope: user
+        enabled: true
+        # Always reload: if an earlier run wrote the unit and then failed, systemd still has to see it.
+        daemon_reload: true
+        state: "{{ 'restarted' if (podman_wildcam_env_file.changed or podman_wildcam_unit_file.changed or podman_wildcam_image_pull.changed) else 'started' }}"

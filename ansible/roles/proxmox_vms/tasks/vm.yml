@@ -1,0 +1,198 @@
+---
+# One worker VM. Expects "worker" = {name, vmid}.
+#
+# Safety: nothing is changed unless the VMID is free, or holds a VM with the expected
+# name and the proxmox_vm_tag tag. A VMID typo can therefore never reconfigure or start
+# a VM of the Docker infrastructure.
+
+- name: Look up the VMID of {{ worker.name }}
+  ansible.builtin.set_fact:
+    proxmox_vms_existing: >-
+      {{ proxmox_vms_cluster.stdout | from_json
+         | selectattr('vmid', 'equalto', worker.vmid | int) | first | default({}) }}
+
+- name: Refuse to touch a VM that is not {{ worker.name }}
+  ansible.builtin.assert:
+    that: >-
+      proxmox_vms_existing == {} or (
+        proxmox_vms_existing.name | default('') == worker.name
+        and proxmox_vm_tag in (proxmox_vms_existing.tags | default('')).split(';'))
+    fail_msg: >-
+      VMID {{ worker.vmid }} is already used by '{{ proxmox_vms_existing.name | default('?') }}'
+      (tags: '{{ proxmox_vms_existing.tags | default('') }}'). Choose a free VMID for {{ worker.name }}.
+    quiet: true
+
+- name: Create from the Ubuntu cloud image {{ worker.name }}
+  ansible.builtin.command:
+    argv: "{{ proxmox_vms_create_argv + (['--pool', proxmox_pool] if proxmox_pool | length > 0 else []) }}"
+  vars:
+    proxmox_vms_create_argv:
+      - qm
+      - create
+      - "{{ worker.vmid }}"
+      - --name
+      - "{{ worker.name }}"
+      - --description
+      - Podman wild cam worker (Ubuntu 22.04, rootless Podman), managed by Ansible
+      - --tags
+      - "{{ proxmox_vm_tag }}"
+      - --ostype
+      - l26
+      - --cpu
+      - "{{ worker_cpu_type }}"
+      - --cores
+      - "{{ worker_cores }}"
+      - --memory
+      - "{{ worker_memory }}"
+      - --net0
+      - virtio,bridge={{ proxmox_bridge }}
+      - --scsihw
+      - virtio-scsi-single
+      - --scsi0
+      - "{{ proxmox_vm_storage }}:0,import-from={{ proxmox_host_cloud_image.dest }},discard=on"
+      - --ide2
+      - "{{ proxmox_vm_storage }}:cloudinit"
+      - --boot
+      - order=scsi0
+      - --serial0
+      - socket
+      - --vga
+      - serial0
+      - --agent
+      - enabled=1
+      - --onboot
+      - "1"
+      - --ipconfig0
+      - ip=dhcp
+      - --cicustom
+      - vendor={{ proxmox_snippets_storage }}:snippets/{{ proxmox_vendor_snippet }}
+      - --ciuser
+      - "{{ vm_admin_user }}"
+      - --sshkeys
+      - "{{ proxmox_host_sshkeys.dest }}"
+  changed_when: true
+  when: proxmox_vms_existing == {}
+
+- name: Read the configuration of {{ worker.name }}
+  ansible.builtin.command: pvesh get /nodes/{{ proxmox_node }}/qemu/{{ worker.vmid }}/config --output-format json
+  register: proxmox_vms_config_raw
+  changed_when: false
+
+- name: Confirm the VMID holds {{ worker.name }}
+  ansible.builtin.assert:
+    that:
+      - proxmox_vms_config.name | default('') == worker.name
+      - proxmox_vm_tag in (proxmox_vms_config.tags | default('')).split(';')
+    fail_msg: "VMID {{ worker.vmid }} does not hold {{ worker.name }} with tag {{ proxmox_vm_tag }}; stopping."
+    quiet: true
+
+# Cloud-init settings (user, SSH keys) are deliberately not changed on existing VMs: changed
+# cloud-init data makes the VM redo its first boot on the next reboot, which also regenerates
+# its SSH host keys. Login keys of existing VMs are synced through the guest agent below.
+- name: Update CPU, memory and autostart of {{ worker.name }}
+  ansible.builtin.command:
+    argv: [qm, set, "{{ worker.vmid }}", --cores, "{{ worker_cores }}", --memory, "{{ worker_memory }}", --onboot, "1"]
+  changed_when: true
+  # Only when something differs. Changes to a running VM apply at its next reboot.
+  when: >-
+    proxmox_vms_config.cores | default(0) | int != worker_cores | int
+    or proxmox_vms_config.memory | default('0') | string | regex_search('[0-9]+') | int != worker_memory | int
+    or proxmox_vms_config.onboot | default(0) | int != 1
+
+- name: Grow the system disk of {{ worker.name }}
+  ansible.builtin.command:
+    argv: [qm, resize, "{{ worker.vmid }}", scsi0, "{{ worker_disk_size }}"]
+  changed_when: true
+  when: proxmox_vms_config.scsi0 | regex_search('size=([^,]+)', '\\1') | first != worker_disk_size
+
+- name: Read the power state of {{ worker.name }}
+  ansible.builtin.command: pvesh get /nodes/{{ proxmox_node }}/qemu/{{ worker.vmid }}/status/current --output-format json
+  register: proxmox_vms_status
+  changed_when: false
+
+- name: Start {{ worker.name }}
+  ansible.builtin.command:
+    argv: [qm, start, "{{ worker.vmid }}"]
+  changed_when: true
+  when: (proxmox_vms_status.stdout | from_json).status != 'running'
+
+- name: Wait for the guest agent to report the DHCP address of {{ worker.name }}
+  ansible.builtin.command:
+    argv: [qm, guest, cmd, "{{ worker.vmid }}", network-get-interfaces]
+  register: proxmox_vms_agent
+  changed_when: false
+  failed_when: false # the agent only answers once cloud-init has installed it
+  until: proxmox_vms_ipv4 | length > 0
+  retries: "{{ worker_ip_wait_retries }}"
+  delay: 10
+
+- name: Fail if no DHCP address was reported for {{ worker.name }}
+  ansible.builtin.assert:
+    that: proxmox_vms_ipv4 | length > 0
+    fail_msg: >-
+      The guest agent of {{ worker.name }} reported no IPv4 address on an interface matching
+      '{{ worker_nic_pattern }}' (last answer: {{ proxmox_vms_agent.stderr | default(proxmox_vms_agent.stdout) | truncate(200) }}).
+      Check the VM console: is there a DHCP server on {{ proxmox_bridge }}?
+    quiet: true
+
+# Keep the login keys exactly as configured (vm_ssh_public_keys), also on VMs created
+# earlier with other keys. Done through the guest agent, so it works even when none of
+# the worker's current keys is available.
+- name: Read the login keys through the guest agent of {{ worker.name }}
+  ansible.builtin.command:
+    argv: [qm, guest, exec, "{{ worker.vmid }}", --, cat, "/home/{{ vm_admin_user }}/.ssh/authorized_keys"]
+  register: proxmox_vms_keys_now
+  changed_when: false
+  failed_when: (proxmox_vms_keys_now.stdout | from_json).exitcode | default(1) != 0
+
+- name: Install exactly the configured login keys on {{ worker.name }}
+  ansible.builtin.command:
+    # tee rewrites the existing file in place, so owner and mode stay as cloud-init set them
+    argv: [qm, guest, exec, "{{ worker.vmid }}", --pass-stdin, "1", --, tee, "/home/{{ vm_admin_user }}/.ssh/authorized_keys"]
+    stdin: "{{ proxmox_host_authorized_keys }}"
+    stdin_add_newline: false
+  register: proxmox_vms_keys_set
+  changed_when: true
+  failed_when: (proxmox_vms_keys_set.stdout | from_json).exitcode | default(1) != 0
+  when: (proxmox_vms_keys_now.stdout | from_json)['out-data'] | default('') != proxmox_host_authorized_keys
+
+# Pin the worker's real SSH host key, read through the guest agent (a trusted channel), instead
+# of trusting whatever answers at a DHCP address on first use. Stale entries for a reused
+# address in ~/.ssh/known_hosts then can't block or mislead the connection.
+- name: Read the SSH host key through the guest agent of {{ worker.name }}
+  ansible.builtin.command:
+    argv: [qm, guest, exec, "{{ worker.vmid }}", --, cat, /etc/ssh/ssh_host_ed25519_key.pub]
+  register: proxmox_vms_hostkey
+  changed_when: false
+  failed_when: (proxmox_vms_hostkey.stdout | from_json).exitcode | default(1) != 0
+
+- name: Remember the verified host key of {{ worker.name }}
+  ansible.builtin.set_fact:
+    proxmox_vms_known_hosts: >-
+      {{ proxmox_vms_known_hosts | default([])
+         + [(proxmox_vms_ipv4 | first) ~ ' ' ~ ((proxmox_vms_hostkey.stdout | from_json)['out-data'].split()[:2] | join(' '))] }}
+
+- name: Add to the podman_workers group {{ worker.name }}
+  ansible.builtin.add_host:
+    name: "{{ worker.name }}"
+    groups: podman_workers
+    ansible_host: "{{ proxmox_vms_ipv4 | first }}"
+    ansible_user: "{{ vm_admin_user }}"
+    # The hop to the worker reuses the shared connection to the Proxmox host (ControlPath), so
+    # connection attempts and retries to the workers never open new SSH sessions over the VPN.
+    # Each worker also gets its own explicit, persistent connection socket (%C = per host).
+    ansible_ssh_common_args: >-
+      -o UserKnownHostsFile={{ worker_known_hosts_file }}
+      -o StrictHostKeyChecking=yes
+      -o ControlPath=~/.ssh/ansible-mux-%C
+      {% if worker_ssh_proxy_jump | length > 0 %}
+      -o 'ProxyCommand=ssh -o BatchMode=yes -o ControlMaster=auto -o ControlPersist=30m
+      -o ControlPath={{ proxmox_ssh_control_path }} -W %h:%p {{ worker_ssh_proxy_jump }}'
+      {% endif %}
+    # The workers only accept SSH keys. Blank every password variable so a password meant
+    # for the Proxmox host (e.g. in group_vars/all) is never sent to them.
+    ansible_password: ""
+    ansible_ssh_pass: ""
+    ansible_ssh_password: ""
+    proxmox_vmid: "{{ worker.vmid }}"
+  changed_when: false

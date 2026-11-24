@@ -1,0 +1,10 @@
+#cloud-config
+# {{ ansible_managed }}
+# Vendor data for the Podman worker VMs. Proxmox merges it with the user, SSH key and
+# network settings it generates. The QEMU guest agent reports the DHCP address back
+# to Proxmox, which is how Ansible finds the workers.
+package_update: true
+packages:
+  - qemu-guest-agent
+runcmd:
+  - [systemctl, start, qemu-guest-agent]

@@ -1,0 +1,12 @@
+---
+# Secrets for the playbooks. Set them up once with:
+#
+#   cp vault.example.yml inventory/group_vars/all/vault.yml
+#   $EDITOR inventory/group_vars/all/vault.yml
+#   ansible-vault encrypt inventory/group_vars/all/vault.yml
+#
+# inventory/group_vars/all/vault.yml is git-ignored because this repository is public.
+# Keep real values out of this example file.
+
+# Connection URL of the existing PostgreSQL VM. Both apps use it; each has its own table.
+vault_wildcam_database_url: "postgresql://USER:PASSWORD@DB_VM_ADDRESS:5432/DBNAME"

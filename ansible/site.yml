@@ -1,0 +1,74 @@
+---
+# Podman worker infrastructure for the wild cam apps on Proxmox.
+#
+#   ansible-playbook site.yml --ask-vault-pass                    # everything
+#   ansible-playbook site.yml --ask-vault-pass --tags provision   # only create/start the VMs
+#   ansible-playbook site.yml --ask-vault-pass --tags configure   # (re)deploy Podman + apps on the workers
+#
+# Existing VMs (the Docker infrastructure, Traefik and the database VM) are never modified.
+
+- name: Prepare the Proxmox host and create the Podman worker VMs from scratch
+  hosts: proxmox
+  gather_facts: false
+  become: true
+  # Also part of "configure": it finds the workers' DHCP addresses (no-op for existing VMs).
+  tags: [provision, configure]
+  pre_tasks:
+    - name: Check worker names and VMIDs before changing anything on the host
+      ansible.builtin.include_role:
+        name: proxmox_vms
+        tasks_from: check.yml
+  roles:
+    - proxmox_host
+    - proxmox_vms
+
+- name: Install rootless Podman and run both wild cam apps on every worker
+  hosts: podman_workers
+  gather_facts: false
+  become: true
+  tags: [configure]
+  pre_tasks:
+    - name: Wait until the worker accepts SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 600
+
+    - name: Wait for cloud-init to finish the first boot
+      ansible.builtin.command: cloud-init status --wait
+      register: site_cloud_init
+      changed_when: false
+      # 2 = finished with warnings (e.g. deprecated keys), which is fine here
+      failed_when: site_cloud_init.rc not in [0, 2]
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+    - name: Check the operating system
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == 'Ubuntu'
+          - ansible_distribution_version == '22.04'
+        fail_msg: "Expected Ubuntu 22.04, found {{ ansible_distribution }} {{ ansible_distribution_version }}."
+        quiet: true
+  roles:
+    - podman_wildcam
+
+- name: Show where the apps are reachable (for the Traefik configuration)
+  hosts: localhost
+  gather_facts: false
+  tags: [provision, configure]
+  tasks:
+    - name: Backend URL per path and worker
+      ansible.builtin.debug:
+        msg: "{{ item.1.base_path }} -> http://{{ hostvars[item.0].ansible_host }}:{{ item.1.host_port }}  ({{ item.0 }})"
+      loop: "{{ groups['podman_workers'] | default([]) | product(wildcam_apps) | list }}"
+      loop_control:
+        label: "{{ item.0 }} {{ item.1.name }}"
+
+    - name: Write the Traefik route file for the Podman workers
+      ansible.builtin.template:
+        src: templates/traefik-wildcam-podman.yml.j2
+        dest: "{{ playbook_dir }}/../traefik/dynamic/wildcam-podman.yml"
+        mode: "0644"
+      vars:
+        traefik_worker_ips: "{{ groups['podman_workers'] | map('extract', hostvars, 'ansible_host') | list }}"
+      when: groups['podman_workers'] | default([]) | length > 0

@@ -1,0 +1,22 @@
+---
+# Both apps on every worker use the existing PostgreSQL VM.
+# The URL contains the password, so it comes from the vault.
+wildcam_database_url: "{{ vault_wildcam_database_url }}"
+
+# Image tag to run. "latest" follows main; a commit SHA pins a specific build.
+wildcam_image_tag: latest
+
+# Both apps run on every worker. Traefik reaches each app on its own entrypoint (traefik_port)
+# and forwards to <worker>:host_port without stripping the prefix: each app serves under its
+# own base path. site.yml writes the matching Traefik file to traefik/dynamic/wildcam-podman.yml.
+wildcam_apps:
+  - name: land-air
+    image: ghcr.io/stelzerkatharina/wildcam-land-air
+    host_port: 8081
+    base_path: /land-air
+    traefik_port: 8001
+  - name: sea
+    image: ghcr.io/stelzerkatharina/wildcam-sea
+    host_port: 8082
+    base_path: /sea
+    traefik_port: 8002
