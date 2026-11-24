@@ -8,9 +8,9 @@ only connect to the existing database.
 
 ```
 Proxmox host nuc (10.23.25.50)
-├── podman-worker-1   VMID 106 ─┐  Ubuntu 22.04 cloud image, 2 cores, 3 GB RAM, 128 GB on local-lvm,
-├── podman-worker-2   VMID 107  ├─ DHCP on vmbr0, tag "podman", pool "podman"
-└── podman-worker-3   VMID 108 ─┘
+├── podman-worker-1   VMID 106  10.23.25.26 ─┐  Ubuntu 22.04 cloud image, 2 cores, 3 GB RAM, 128 GB on
+├── podman-worker-2   VMID 107  10.23.25.27  ├─ local-lvm, vmbr0 (created with DHCP, then static
+└── podman-worker-3   VMID 108  10.23.25.28 ─┘  addresses), tag "podman", pool "podman"
       user "wildcam" (rootless Podman, systemd user units, lingering)
         wildcam-land-air.service → container :8081  (BASE_PATH=/land-air)
         wildcam-sea.service      → container :8082  (BASE_PATH=/sea)
@@ -83,8 +83,9 @@ The only changes on the Proxmox host outside the new VMs:
    $EDITOR inventory/group_vars/all/vault.yml                # DATABASE_URL of the DB VM
    ansible-vault encrypt inventory/group_vars/all/vault.yml
    ```
-5. **Database VM.** PostgreSQL must accept connections from the workers' DHCP addresses
-   (`pg_hba.conf`). If it already allows the subnet the Docker workers use, there's nothing to do.
+5. **Database VM** (VMID 101). PostgreSQL must accept connections from the workers
+   (`10.23.25.26–.28`, `pg_hba.conf`). If it already allows the subnet the Docker workers use,
+   there's nothing to do.
 
 No extra Ansible collections or Python packages are needed; everything uses `ansible.builtin`.
 
@@ -149,8 +150,7 @@ ssh root@10.23.25.50 'qm stop 108 && qm destroy 108 --purge'
   through the guest agent before it connects.
 - **SSH to a host over the VPN suddenly times out** while ping and other ports still work: that's
   the VPN's limit on new SSH connections. Wait a few minutes; avoid repeated manual `ssh`
-  attempts. A DHCP reservation for the workers and an exception for your VPN address in that
-  limit are the permanent fixes.
+  attempts. An exception for your VPN address in that limit is the permanent fix.
 - **App doesn't answer** (the `configure` play fails on the last check): the app gives up after a
   minute without a database connection. See
   `journalctl _UID=$(id -u wildcam) --user-unit wildcam-<app>` on the worker. It's usually

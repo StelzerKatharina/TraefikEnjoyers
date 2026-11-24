@@ -13,8 +13,9 @@ existing Docker route stays exactly as it is.
 `/` on 8001 and 8002 redirects to the app's path. Every worker is health-checked on `/health`
 and leaves the rotation while its app is down. Connection failures are retried on another worker.
 
-`dynamic/wildcam-podman.yml` is **generated** by `ansible/site.yml` from the workers' current DHCP
-addresses. Run the playbook and the file is rewritten if an address has changed; then copy it again.
+`dynamic/wildcam-podman.yml` is **generated** by `ansible/site.yml` from the workers' current
+addresses (static: `10.23.25.26–.28`). If an address changes, run the playbook; it rewrites the
+file, which you then copy again.
 
 ## Deploy on the Traefik VM
 

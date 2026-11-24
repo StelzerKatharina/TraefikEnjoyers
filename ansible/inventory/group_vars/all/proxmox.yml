@@ -19,12 +19,14 @@ proxmox_snippets_storage: local
 proxmox_vendor_snippet: podman-worker-vendor.yaml
 
 # --- Worker VMs ----------------------------------------------------------------
+# Created with DHCP; static addresses since: 10.23.25.26-.28. Other VMIDs in use on nuc:
+# 101 = DB server, 102-104 = Docker workers (never touched by these playbooks).
 podman_worker_vms:
-  - name: podman-worker-1
+  - name: podman-worker-1 # 10.23.25.26
     vmid: 106
-  - name: podman-worker-2
+  - name: podman-worker-2 # 10.23.25.27
     vmid: 107
-  - name: podman-worker-3
+  - name: podman-worker-3 # 10.23.25.28
     vmid: 108
 worker_cpu_type: x86-64-v2-AES
 worker_cores: 2
