@@ -1,0 +1,157 @@
+# Both wild cam apps, three replicas each, reachable inside the cluster through one Service per app
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: wildcam
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: land-air
+  namespace: wildcam
+  labels:
+    app: land-air
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: land-air
+  template:
+    metadata:
+      labels:
+        app: land-air
+    spec:
+      # One replica per worker, so the load is spread and one worker can fail.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: land-air
+          # Only count pods of the same rollout, so an update is spread evenly too.
+          matchLabelKeys: [pod-template-hash]
+      containers:
+        - name: land-air
+          image: ghcr.io/stelzerkatharina/wildcam-land-air:latest
+          imagePullPolicy: Always
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: wildcam-db
+                  key: DATABASE_URL
+            - name: BASE_PATH        # the app serves under this prefix itself
+              value: /land-air
+            - name: PORT
+              value: "8080"
+          ports:
+            - name: http
+              containerPort: 8080
+          # Only pods that answer /health get traffic; a hanging pod is restarted.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: land-air
+  namespace: wildcam
+spec:
+  selector:
+    app: land-air
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sea
+  namespace: wildcam
+  labels:
+    app: sea
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: sea
+  template:
+    metadata:
+      labels:
+        app: sea
+    spec:
+      # One replica per worker, so the load is spread and one worker can fail.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: sea
+          # Only count pods of the same rollout, so an update is spread evenly too.
+          matchLabelKeys: [pod-template-hash]
+      containers:
+        - name: sea
+          image: ghcr.io/stelzerkatharina/wildcam-sea:latest
+          imagePullPolicy: Always
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: wildcam-db
+                  key: DATABASE_URL
+            - name: BASE_PATH        # the app serves under this prefix itself
+              value: /sea
+            - name: PORT
+              value: "8080"
+          ports:
+            - name: http
+              containerPort: 8080
+          # Only pods that answer /health get traffic; a hanging pod is restarted.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sea
+  namespace: wildcam
+spec:
+  selector:
+    app: sea
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

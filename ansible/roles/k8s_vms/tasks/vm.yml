@@ -1,0 +1,122 @@
+---
+# One worker VM. Expects "worker" = {name, vmid, ip}.
+# Nothing is changed unless the VMID is free, or holds a VM with the expected name and tag
+
+- name: Look up the VMID of {{ worker.name }}
+  ansible.builtin.set_fact:
+    k8s_vms_existing: >-
+      {{ k8s_vms_cluster.stdout | from_json
+         | selectattr('vmid', 'equalto', worker.vmid | int) | first | default({}) }}
+
+- name: Create from the Debian cloud image {{ worker.name }}
+  ansible.builtin.command:
+    argv:
+      - qm
+      - create
+      - "{{ worker.vmid }}"
+      - --name
+      - "{{ worker.name }}"
+      - --description
+      - Kubernetes worker (Debian 13, containerd, kubeadm), managed by Ansible
+      - --tags
+      - "{{ k8s_vm_tag }}"
+      - --pool
+      - "{{ k8s_pool }}"
+      - --ostype
+      - l26
+      - --cpu
+      - "{{ worker_cpu_type }}"
+      - --cores
+      - "{{ k8s_worker_cores }}"
+      - --memory
+      - "{{ k8s_worker_memory }}"
+      - --net0
+      - virtio,bridge={{ proxmox_bridge }}
+      - --scsihw
+      - virtio-scsi-single
+      - --scsi0
+      - "{{ proxmox_vm_storage }}:0,import-from={{ k8s_vms_image.dest }},discard=on"
+      - --ide2
+      - "{{ proxmox_vm_storage }}:cloudinit"
+      - --boot
+      - order=scsi0
+      - --serial0
+      - socket
+      - --vga
+      - serial0
+      - --agent
+      - enabled=1
+      - --onboot
+      - "1"
+      - --ipconfig0
+      - ip={{ worker.ip }}/{{ k8s_network_prefix }},gw={{ k8s_network_gateway }}
+      - --nameserver
+      - "{{ k8s_network_dns }}"
+      - --cicustom
+      - vendor=local:snippets/{{ k8s_vendor_snippet }}
+      - --ciuser
+      - "{{ vm_admin_user }}"
+      - --sshkeys
+      - "{{ k8s_vms_sshkeys.dest }}"
+  changed_when: true
+  when: k8s_vms_existing == {}
+
+- name: Read the configuration of {{ worker.name }}
+  ansible.builtin.command: pvesh get /nodes/{{ proxmox_node }}/qemu/{{ worker.vmid }}/config --output-format json
+  register: k8s_vms_config
+  changed_when: false
+
+- name: Confirm the VMID holds {{ worker.name }}
+  ansible.builtin.assert:
+    that:
+      - (k8s_vms_config.stdout | from_json).name | default('') == worker.name
+      - k8s_vm_tag in ((k8s_vms_config.stdout | from_json).tags | default('')).split(';')
+    fail_msg: "VMID {{ worker.vmid }} does not hold {{ worker.name }} with tag {{ k8s_vm_tag }}; stopping."
+    quiet: true
+
+- name: Grow the system disk of {{ worker.name }}
+  ansible.builtin.command:
+    argv: [qm, resize, "{{ worker.vmid }}", scsi0, "{{ k8s_worker_disk_size }}"]
+  changed_when: true
+  when: (k8s_vms_config.stdout | from_json).scsi0 | regex_search('size=([^,]+)', '\\1') | first != k8s_worker_disk_size
+
+- name: Read the power state of {{ worker.name }}
+  ansible.builtin.command: pvesh get /nodes/{{ proxmox_node }}/qemu/{{ worker.vmid }}/status/current --output-format json
+  register: k8s_vms_status
+  changed_when: false
+
+- name: Start {{ worker.name }}
+  ansible.builtin.command:
+    argv: [qm, start, "{{ worker.vmid }}"]
+  changed_when: true
+  when: (k8s_vms_status.stdout | from_json).status != 'running'
+
+# The agent only answers once cloud-init has installed it on the first boot
+- name: Wait for the guest agent of {{ worker.name }}
+  ansible.builtin.command:
+    argv: [qm, guest, cmd, "{{ worker.vmid }}", ping]
+  register: k8s_vms_agent
+  changed_when: false
+  failed_when: false
+  until: k8s_vms_agent.rc == 0
+  retries: 90
+  delay: 10
+
+- name: Fail if the guest agent of {{ worker.name }} never answered
+  ansible.builtin.assert:
+    that: k8s_vms_agent.rc == 0
+    fail_msg: "The guest agent of {{ worker.name }} did not answer. Check the VM console in Proxmox."
+    quiet: true
+
+- name: Read the SSH host key through the guest agent of {{ worker.name }}
+  ansible.builtin.command:
+    argv: [qm, guest, exec, "{{ worker.vmid }}", --, cat, /etc/ssh/ssh_host_ed25519_key.pub]
+  register: k8s_vms_hostkey
+  changed_when: false
+  failed_when: (k8s_vms_hostkey.stdout | from_json).exitcode | default(1) != 0
+
+- name: Remember the verified host key of {{ worker.name }}
+  ansible.builtin.set_fact:
+    k8s_vms_known_hosts: >-
+      {{ k8s_vms_known_hosts | default([])
+         + [worker.ip ~ ' ' ~ ((k8s_vms_hostkey.stdout | from_json)['out-data'].split()[:2] | join(' '))] }}

@@ -1,0 +1,98 @@
+---
+# Task 3: Kubernetes workers on Proxmox.
+#
+#   ansible-playbook k8s.yml                    # everything
+#   ansible-playbook k8s.yml --tags provision   # only create/start the VMs
+#   ansible-playbook k8s.yml --tags configure   # prepare the workers (containerd, kubeadm, ...)
+#   ansible-playbook k8s.yml --tags join        # join the workers and show the cluster
+
+- name: Create the Kubernetes worker VMs on the Proxmox host
+  hosts: proxmox
+  gather_facts: false
+  tags: [provision]
+  roles:
+    - k8s_vms
+
+- name: Prepare every worker for Kubernetes
+  hosts: k8s_workers
+  gather_facts: false
+  become: true
+  tags: [configure]
+  pre_tasks:
+    - name: Wait until the worker accepts SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 600
+
+    - name: Wait for cloud-init to finish the first boot
+      ansible.builtin.command: cloud-init status --wait
+      register: k8s_cloud_init
+      changed_when: false
+      # 2 = finished with warnings, which is fine here
+      failed_when: k8s_cloud_init.rc not in [0, 2]
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+    - name: Check the operating system
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == 'Debian'
+          - ansible_facts['distribution_major_version'] == '13'
+        fail_msg: "Expected Debian 13, found {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}."
+        quiet: true
+  roles:
+    - k8s_node
+
+- name: Join the workers to the cluster
+  hosts: k8s_workers
+  gather_facts: false
+  become: true
+  tags: [join]
+  tasks:
+    - name: Check whether the worker has already joined
+      ansible.builtin.stat:
+        path: /etc/kubernetes/kubelet.conf
+      register: k8s_joined
+
+    # A fresh token (valid 24 h) from the control plane. Runs as the normal user there:
+    # its kubeconfig has admin rights, so no sudo is needed.
+    - name: Get a join command from the control plane
+      ansible.builtin.command: kubeadm token create --print-join-command --kubeconfig /home/control-plane/.kube/config
+      register: k8s_join_command
+      changed_when: true
+      delegate_to: control-plane
+      become: false
+      run_once: true
+      no_log: true
+      when: ansible_play_hosts | map('extract', hostvars, 'k8s_joined') | rejectattr('stat.exists') | list | length > 0
+
+    - name: Join the cluster
+      ansible.builtin.command: "{{ k8s_join_command.stdout | trim }}"
+      args:
+        creates: /etc/kubernetes/kubelet.conf
+      no_log: true
+      when: not k8s_joined.stat.exists
+
+- name: Label the workers and show the cluster
+  hosts: k8s_control_plane
+  gather_facts: false
+  tags: [join]
+  tasks:
+    - name: Give the workers the role "worker" (shown by kubectl get nodes)
+      ansible.builtin.command: kubectl label node {{ item }} node-role.kubernetes.io/worker= --overwrite
+      register: k8s_label
+      changed_when: "'not labeled' not in k8s_label.stdout"
+      loop: "{{ groups['k8s_workers'] }}"
+
+    - name: Wait until every node is Ready
+      ansible.builtin.command: kubectl wait --for=condition=Ready node --all --timeout=300s
+      changed_when: false
+
+    - name: Read the node list
+      ansible.builtin.command: kubectl get nodes -o wide
+      register: k8s_nodes
+      changed_when: false
+
+    - name: Show the node list
+      ansible.builtin.debug:
+        msg: "{{ k8s_nodes.stdout_lines }}"

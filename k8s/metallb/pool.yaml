@@ -1,0 +1,21 @@
+# Addresses MetalLB may hand out to Services of type LoadBalancer. They are on the VM
+# network 10.23.25.0/26, outside the DHCP range
+apiVersion: metallb.io/v1beta1
+kind: IPAddressPool
+metadata:
+  name: lan-pool
+  namespace: metallb-system
+spec:
+  addresses:
+    - 10.23.25.44-10.23.25.48
+---
+# Layer 2 mode: one node answers ARP requests for each address. If that node fails,
+# another node takes the address over.
+apiVersion: metallb.io/v1beta1
+kind: L2Advertisement
+metadata:
+  name: lan-l2
+  namespace: metallb-system
+spec:
+  ipAddressPools:
+    - lan-pool

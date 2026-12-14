@@ -1,0 +1,139 @@
+---
+# Prepares a Debian 13 node for Kubernetes: same steps that were run by hand on the control plane
+
+# --- 1. Swap: kubelet does not start while swap is active -------------------------------
+- name: Turn swap off
+  ansible.builtin.command: swapoff -a
+  changed_when: false
+
+- name: Keep swap off after a reboot
+  ansible.builtin.replace:
+    path: /etc/fstab
+    regexp: '^([^#\n].*\sswap\s.*)$'
+    replace: '#\1'
+
+# --- 2. Kernel modules and network settings ----------------------------------------------
+- name: Load overlay and br_netfilter at boot
+  ansible.builtin.copy:
+    content: "overlay\nbr_netfilter\n"
+    dest: /etc/modules-load.d/k8s.conf
+    mode: "0644"
+
+- name: Load overlay and br_netfilter now
+  community.general.modprobe:
+    name: "{{ item }}"
+  loop: [overlay, br_netfilter]
+
+- name: Let bridged pod traffic pass iptables and let the node forward packets
+  ansible.posix.sysctl:
+    name: "{{ item }}"
+    value: "1"
+    sysctl_file: /etc/sysctl.d/k8s.conf
+  loop:
+    - net.bridge.bridge-nf-call-iptables
+    - net.bridge.bridge-nf-call-ip6tables
+    - net.ipv4.ip_forward
+
+# --- 3. containerd 2.x from the Docker repository ------------------------------------------
+- name: Install the tools needed for the package repositories
+  ansible.builtin.apt:
+    name: [ca-certificates, curl, gpg, apt-transport-https]
+    update_cache: true
+    lock_timeout: 300
+
+- name: Create the keyring directory
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: "0755"
+
+- name: Add the Docker repository key
+  ansible.builtin.get_url:
+    url: https://download.docker.com/linux/debian/gpg
+    dest: /etc/apt/keyrings/docker.asc
+    mode: "0644"
+
+- name: Add the Docker repository (for containerd.io)
+  ansible.builtin.copy:
+    content: "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian trixie stable\n"
+    dest: /etc/apt/sources.list.d/docker.list
+    mode: "0644"
+  register: k8s_node_docker_repo
+
+- name: Add the Kubernetes repository key
+  ansible.builtin.get_url:
+    url: https://pkgs.k8s.io/core:/stable:/{{ k8s_repo_minor }}/deb/Release.key
+    dest: /etc/apt/keyrings/kubernetes-apt-keyring.asc
+    mode: "0644"
+
+- name: Add the Kubernetes repository
+  ansible.builtin.copy:
+    content: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.asc] https://pkgs.k8s.io/core:/stable:/{{ k8s_repo_minor }}/deb/ /\n"
+    dest: /etc/apt/sources.list.d/kubernetes.list
+    mode: "0644"
+  register: k8s_node_k8s_repo
+
+- name: Install containerd
+  ansible.builtin.apt:
+    name: containerd.io
+    update_cache: "{{ k8s_node_docker_repo is changed or k8s_node_k8s_repo is changed }}"
+    lock_timeout: 300
+
+- name: Check whether containerd already uses the systemd cgroup driver
+  ansible.builtin.command: grep -q 'SystemdCgroup = true' /etc/containerd/config.toml
+  register: k8s_node_cgroup
+  changed_when: false
+  failed_when: false
+
+# kubelet uses systemd cgroups, so containerd must too. The packaged config.toml also
+# disables the CRI plugin, so it is replaced by the full default configuration.
+- name: Write the default containerd configuration with the systemd cgroup driver
+  ansible.builtin.shell:
+    cmd: |
+      set -o pipefail
+      containerd config default | sed 's/SystemdCgroup = false/SystemdCgroup = true/' > /etc/containerd/config.toml
+    executable: /bin/bash
+  changed_when: true
+  when: k8s_node_cgroup.rc != 0
+  notify: Restart containerd
+
+- name: Start containerd now and at boot
+  ansible.builtin.systemd_service:
+    name: containerd
+    state: started
+    enabled: true
+
+- name: Apply the containerd configuration before kubeadm runs
+  ansible.builtin.meta: flush_handlers
+
+# --- 4. kubeadm, kubelet, kubectl -------------------------------------------------------------
+- name: Install kubelet, kubeadm and kubectl {{ k8s_version }}
+  ansible.builtin.apt:
+    name:
+      - kubelet={{ k8s_version }}-*
+      - kubeadm={{ k8s_version }}-*
+      - kubectl={{ k8s_version }}-*
+    allow_change_held_packages: true
+    lock_timeout: 300
+
+- name: Hold the Kubernetes packages at this version
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: hold
+  loop: [kubelet, kubeadm, kubectl]
+
+- name: Start kubelet at boot
+  ansible.builtin.systemd_service:
+    name: kubelet
+    enabled: true
+
+# --- 5. Name of the API server --------------------------------------------------------------
+# cloud-init rewrites /etc/hosts from its template on every boot, so the line goes into both.
+- name: Make the API server name resolve
+  ansible.builtin.lineinfile:
+    path: "{{ item }}"
+    regexp: '\s{{ k8s_api_name }}$'
+    line: "{{ k8s_api_address }} {{ k8s_api_name }}"
+  loop:
+    - /etc/hosts
+    - /etc/cloud/templates/hosts.debian.tmpl

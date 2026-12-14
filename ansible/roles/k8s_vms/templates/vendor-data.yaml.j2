@@ -1,0 +1,10 @@
+#cloud-config
+# {{ ansible_managed }}
+# Vendor data for the Kubernetes worker VMs. Proxmox merges it with the user, SSH key and
+# network settings it generates. The QEMU guest agent lets Proxmox (and Ansible) talk to
+# the VM without SSH
+package_update: true
+packages:
+  - qemu-guest-agent
+runcmd:
+  - [systemctl, enable, --now, qemu-guest-agent]

@@ -1,0 +1,53 @@
+---
+# control plane created by hand, workers
+# are created, prepared and joined by k8s.yml. Proxmox settings (node, storage, bridge,
+# SSH connection) are shared with Task 2 and come from proxmox.yml.
+
+# --- Cluster --------------------------------------------------------------------
+k8s_version: "1.37.4"          # kubeadm, kubelet, kubectl (same as the control plane)
+k8s_repo_minor: "v1.37"        # pkgs.k8s.io repository
+k8s_api_name: k8s-api          # control-plane endpoint name used by kubeadm init
+k8s_api_address: 10.23.25.31   # where that name points (control plane)
+
+# --- Worker VMs -----------------------------------------------------------------
+# Static addresses
+k8s_worker_vms:
+  - name: k8s-worker-1
+    vmid: 110
+    ip: 10.23.25.41
+  - name: k8s-worker-2
+    vmid: 111
+    ip: 10.23.25.42
+  - name: k8s-worker-3
+    vmid: 112
+    ip: 10.23.25.43
+k8s_network_prefix: 26
+k8s_network_gateway: 10.23.25.1
+k8s_network_dns: 10.23.25.1
+k8s_worker_cores: 2
+k8s_worker_memory: 3072 # MiB
+k8s_worker_disk_size: 128G
+
+# tags for the vms
+k8s_vm_tag: k8s
+k8s_pool: k8s
+
+# --- Debian 13 cloud image for workers -------------
+k8s_cloud_image_url: https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2
+k8s_cloud_image_checksum: sha512:https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS
+k8s_cloud_image_dir: /var/lib/vz/cloud-images
+k8s_snippets_dir: /var/lib/vz/snippets
+k8s_vendor_snippet: k8s-worker-vendor.yaml
+
+# --- Login -----------------------------------------------------------------------
+# Public keys allowed to log in as vm_admin_user on the workers.
+k8s_ssh_public_keys: "{{ vm_ssh_public_keys + k8s_extra_ssh_public_keys }}"
+k8s_extra_ssh_public_keys:
+  - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGK4wtg1qTaeTaKuWU8spH8lDHI8qefS1N/35ZwHlDOf kathi-mac
+# The workers SSH host keys, read from Proxmox
+k8s_known_hosts_file: ~/.ansible/k8s_known_hosts
+# All SSH to the cluster nodes hops over the one shared connection to the Proxmox host,
+# because the VPN drops repeated new SSH connections
+k8s_ssh_jump: >-
+  -o 'ProxyCommand=ssh -o BatchMode=yes -o ControlMaster=auto -o ControlPersist=30m
+  -o ControlPath={{ proxmox_ssh_control_path }} -W %h:%p {{ worker_ssh_proxy_jump }}'

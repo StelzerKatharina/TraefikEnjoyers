@@ -1,0 +1,27 @@
+# Routes by path on the ingress controller's address (10.23.25.44):
+#   /land-air -> Service land-air,  /sea -> Service sea
+# The prefix is not stripped: each app serves under its own BASE_PATH.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: wildcam
+  namespace: wildcam
+spec:
+  ingressClassName: traefik
+  rules:
+    - http:
+        paths:
+          - path: /land-air
+            pathType: Prefix
+            backend:
+              service:
+                name: land-air
+                port:
+                  name: http
+          - path: /sea
+            pathType: Prefix
+            backend:
+              service:
+                name: sea
+                port:
+                  name: http

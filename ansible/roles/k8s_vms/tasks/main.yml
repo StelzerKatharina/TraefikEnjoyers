@@ -1,0 +1,74 @@
+---
+# Creates the Kubernetes worker VMs from the Debian 13 cloud image on the Proxmox host
+# with static addresses, and starts them, over SSH as root.
+# Same approach as the Task 2 roles proxmox_host / proxmox_vms.
+
+- name: List all VMs and containers in the cluster
+  ansible.builtin.command: pvesh get /cluster/resources --type vm --output-format json
+  register: k8s_vms_cluster
+  changed_when: false
+
+# Check every VMID before changing anything on the host.
+- name: Refuse VMIDs that belong to other VMs
+  ansible.builtin.assert:
+    that: >-
+      k8s_vms_found == {} or (
+        k8s_vms_found.name | default('') == item.name
+        and k8s_vm_tag in (k8s_vms_found.tags | default('')).split(';'))
+    fail_msg: >-
+      VMID {{ item.vmid }} is already used by '{{ k8s_vms_found.name | default('?') }}'
+      (tags: '{{ k8s_vms_found.tags | default('') }}'). Choose a free VMID for {{ item.name }}.
+    quiet: true
+  vars:
+    k8s_vms_found: >-
+      {{ k8s_vms_cluster.stdout | from_json
+         | selectattr('vmid', 'equalto', item.vmid | int) | first | default({}) }}
+  loop: "{{ k8s_worker_vms }}"
+  loop_control:
+    label: "{{ item.name }} ({{ item.vmid }})"
+
+- name: List resource pools
+  ansible.builtin.command: pvesh get /pools --output-format json
+  register: k8s_vms_pools
+  changed_when: false
+
+- name: Create resource pool {{ k8s_pool }}
+  ansible.builtin.command:
+    argv: [pveum, pool, add, "{{ k8s_pool }}", --comment, "Kubernetes workers (managed by Ansible)"]
+  changed_when: true
+  when: k8s_pool not in (k8s_vms_pools.stdout | from_json | map(attribute='poolid') | list)
+
+- name: Write the cloud-init vendor data for the workers
+  ansible.builtin.template:
+    src: vendor-data.yaml.j2
+    dest: "{{ k8s_snippets_dir }}/{{ k8s_vendor_snippet }}"
+    mode: "0644"
+
+- name: Download the Debian 13 cloud image (checksum verified)
+  ansible.builtin.get_url:
+    url: "{{ k8s_cloud_image_url }}"
+    dest: "{{ k8s_cloud_image_dir }}/{{ k8s_cloud_image_url | basename }}"
+    checksum: "{{ k8s_cloud_image_checksum }}"
+    mode: "0644"
+  register: k8s_vms_image
+
+- name: Write the SSH public keys that cloud-init installs on the workers
+  ansible.builtin.copy:
+    content: "{{ k8s_ssh_public_keys | map('trim') | join('\n') }}\n"
+    dest: "{{ k8s_cloud_image_dir }}/k8s-workers-authorized_keys"
+    mode: "0644"
+  register: k8s_vms_sshkeys
+
+- name: Create and start each worker
+  ansible.builtin.include_tasks: vm.yml
+  loop: "{{ k8s_worker_vms }}"
+  loop_control:
+    loop_var: worker
+    label: "{{ worker.name }} ({{ worker.vmid }})"
+
+- name: Write the workers' verified host keys for Ansible's SSH connections
+  ansible.builtin.copy:
+    content: "{{ k8s_vms_known_hosts | join('\n') }}\n"
+    dest: "{{ k8s_known_hosts_file | expanduser }}"
+    mode: "0600"
+  delegate_to: localhost
