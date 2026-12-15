@@ -1,0 +1,126 @@
+---
+# Task 3: health check of the Kubernetes cluster, meant to run once a day.
+# It only reads: nothing on the nodes or in the cluster is changed.
+#
+#   ansible-playbook k8s-monitor.yml
+#
+# Prints a summary and saves it, together with the command output, as a dated file in
+# ~/k8s-monitor on the machine that runs Ansible. The run ends as "failed" if a check
+# finds a problem.
+
+- name: Check the node software on every node
+  hosts: k8s_control_plane:k8s_workers
+  gather_facts: false
+  # A node that is switched off is a finding, not a reason to stop. The timeout is for an SSH
+  # connection that was still open when the node went off: it would hang for many minutes.
+  ignore_unreachable: true
+  ignore_errors: true
+  tasks:
+    - name: Are containerd and kubelet running?
+      ansible.builtin.command: systemctl is-active containerd kubelet
+      register: mon_services
+      changed_when: false
+      failed_when: false
+      timeout: 20
+
+    - name: How full is the disk?
+      ansible.builtin.command: df -h /
+      register: mon_disk
+      changed_when: false
+      failed_when: false
+      timeout: 20
+
+- name: Read the cluster state on the control plane
+  hosts: k8s_control_plane[0]
+  gather_facts: false
+  ignore_unreachable: true
+  ignore_errors: true
+  tasks:
+    - name: Does the API server answer?
+      ansible.builtin.command: kubectl get --raw /readyz
+      register: mon_api
+      changed_when: false
+      failed_when: false
+      timeout: 20
+
+    - name: Nodes
+      ansible.builtin.command: kubectl get nodes --no-headers
+      register: mon_nodes
+      changed_when: false
+      failed_when: false
+      timeout: 20
+
+    - name: Pods
+      ansible.builtin.command: kubectl get pods -A --no-headers
+      register: mon_pods
+      changed_when: false
+      failed_when: false
+      timeout: 20
+
+    - name: CPU and memory of the nodes
+      ansible.builtin.command: kubectl top nodes --no-headers
+      register: mon_top_nodes
+      changed_when: false
+      failed_when: false
+      timeout: 20
+
+    - name: CPU and memory of the apps
+      ansible.builtin.command: kubectl top pods -n wildcam --no-headers
+      register: mon_top_pods
+      changed_when: false
+      failed_when: false
+      timeout: 20
+
+    - name: Warning events
+      ansible.builtin.command: kubectl get events -A --field-selector type=Warning --sort-by=.lastTimestamp --no-headers
+      register: mon_events
+      changed_when: false
+      failed_when: false
+      timeout: 20
+
+- name: Evaluate and log
+  hosts: localhost
+  gather_facts: false
+  vars:
+    mon_log_dir: ~/k8s-monitor
+    # Requested from outside the cluster, so this covers MetalLB, Traefik, the app and the database.
+    mon_urls:
+      - http://10.23.25.44/land-air/
+      - http://10.23.25.44/sea/
+    # Matches 80 % and more in the output of "kubectl top nodes" and "df".
+    mon_high: '\s([89]\d|1\d\d)%'
+  tasks:
+    - name: Do the apps answer from outside the cluster?
+      ansible.builtin.uri:
+        url: "{{ item }}"
+        timeout: 5
+      loop: "{{ mon_urls }}"
+      register: mon_apps
+      failed_when: false
+
+    - name: Build the report
+      ansible.builtin.set_fact:
+        mon_time: "{{ now().strftime('%Y-%m-%d_%H-%M-%S') }}"
+        mon_report: "{{ lookup('ansible.builtin.template', 'templates/k8s-monitor.txt.j2') }}"
+
+    - name: Create the log directory
+      ansible.builtin.file:
+        path: "{{ mon_log_dir | expanduser }}"
+        state: directory
+        mode: "0755"
+
+    - name: Save the report
+      ansible.builtin.copy:
+        content: "{{ mon_report }}"
+        dest: "{{ mon_log_dir | expanduser }}/{{ mon_time }}.txt"
+        mode: "0644"
+
+    - name: Show the summary
+      ansible.builtin.debug:
+        msg: "{{ (mon_report | split('--- Details ---') | first | trim).splitlines() }}"
+
+    - name: End as failed if there is a problem
+      ansible.builtin.assert:
+        that: mon_report is not search('(?m)^PROBLEM')
+        fail_msg: "Problems found, see {{ mon_log_dir }}/{{ mon_time }}.txt"
+        success_msg: "No problems found"

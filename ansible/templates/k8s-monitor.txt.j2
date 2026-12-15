@@ -1,0 +1,35 @@
+{# Report of k8s-monitor.yml: one line per check, then the command output it is based on. #}
+{% macro check(name, problems) %}
+{{ 'PROBLEM' if problems else 'OK     ' }}  {{ name }}
+{% for line in problems %}
+           {{ line }}
+{% endfor %}
+{% endmacro %}
+{% set cp = hostvars[groups['k8s_control_plane'] | first] %}
+{% set nodes = groups['k8s_control_plane'] + groups['k8s_workers'] %}
+{# A command without output (control plane down, metrics-server missing) counts as a problem. #}
+{% set no_answer = ['no answer'] %}
+{% for node in nodes %}
+{% set services = hostvars[node].mon_services.stdout_lines | default(no_answer, true) %}
+{% set disk = hostvars[node].mon_disk.stdout_lines | default([]) %}
+{{ check(node ~ ': containerd and kubelet active', [services | join(' ')] if services != ['active', 'active'] else []) -}}
+{{ check(node ~ ': disk below 80 %', disk | select('search', mon_high) | list if disk else no_answer) -}}
+{% endfor %}
+{{ check('API server ready', [] if cp.mon_api.stdout | default('') == 'ok' else no_answer) -}}
+{{ check('All nodes Ready', cp.mon_nodes.stdout_lines | default(no_answer, true) | reject('search', '^\\S+\\s+Ready\\s') | list) -}}
+{{ check('All pods Running and ready', cp.mon_pods.stdout_lines | default(no_answer, true) | reject('search', '\\s(\\d+)/\\1\\s+Running\\s|\\sCompleted\\s') | list) -}}
+{{ check('CPU and memory of all nodes below 80 %', cp.mon_top_nodes.stdout_lines | default(no_answer, true) | select('search', mon_high ~ '|no answer|unknown') | list) -}}
+{% for app in mon_apps.results %}
+{{ check(app.item ~ ' answers', [] if app.status | default(0) == 200 else [app.msg | default('no answer')]) -}}
+{% endfor %}
+Warning events: {{ cp.mon_events.stdout_lines | default([]) | length }} (listed below, not counted as a problem)
+
+--- Details ---
+{% for title, result in [
+  ('kubectl get nodes', cp.mon_nodes), ('kubectl top nodes', cp.mon_top_nodes),
+  ('kubectl top pods -n wildcam', cp.mon_top_pods), ('kubectl get pods -A', cp.mon_pods),
+  ('Warning events', cp.mon_events)] %}
+
+{{ title }}
+{{ result.stdout | default('', true) or result.stderr | default('', true) or result.msg | default('', true) or '(nothing)' }}
+{% endfor %}

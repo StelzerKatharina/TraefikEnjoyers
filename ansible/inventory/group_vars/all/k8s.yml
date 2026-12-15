@@ -13,18 +13,18 @@ k8s_api_address: 10.23.25.31   # where that name points (control plane)
 # Static addresses
 k8s_worker_vms:
   - name: k8s-worker-1
-    vmid: 110
+    vmid: 111
     ip: 10.23.25.41
   - name: k8s-worker-2
-    vmid: 111
+    vmid: 112
     ip: 10.23.25.42
   - name: k8s-worker-3
-    vmid: 112
+    vmid: 113
     ip: 10.23.25.43
 k8s_network_prefix: 26
 k8s_network_gateway: 10.23.25.1
 k8s_network_dns: 10.23.25.1
-k8s_worker_cores: 2
+k8s_worker_cores: 4
 k8s_worker_memory: 3072 # MiB
 k8s_worker_disk_size: 128G
 

@@ -74,7 +74,7 @@
       when: not k8s_joined.stat.exists
 
 - name: Label the workers and show the cluster
-  hosts: k8s_control_plane
+  hosts: k8s_control_plane[0]
   gather_facts: false
   tags: [join]
   tasks:

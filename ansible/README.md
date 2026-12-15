@@ -120,6 +120,17 @@ It also writes the matching Traefik route file, `traefik/dynamic/wildcam-podman.
 each app serves under its own base path. See [`../traefik/README.md`](../traefik/README.md) for
 deploying it on the Traefik VM.
 
+## Kubernetes cluster (Task 3)
+
+The control plane (`10.23.25.31`) was installed by hand; the workers come from these playbooks.
+
+```sh
+ansible-playbook k8s.yml            # create, prepare and join the workers (tags: provision, configure, join)
+ansible-playbook k8s-monitor.yml    # daily health check, read-only; logs to ~/k8s-monitor
+```
+
+Settings are in `inventory/group_vars/all/k8s.yml`. `k8s-monitor.yml` ends as failed if it finds a problem.
+
 ## Looking at a worker
 
 ```sh
